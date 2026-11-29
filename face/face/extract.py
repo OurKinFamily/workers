@@ -20,6 +20,29 @@ ARCHIVE_ROOT = PHOTOS_ROOT / "archive"
 log = logging.getLogger(__name__)
 
 
+class GPUUnavailableError(RuntimeError):
+    pass
+
+
+def check_on_gpu(app, model_name: str) -> None:
+    """Raise unless every model in the pack runs on CUDA.
+
+    onnxruntime falls back to CPU silently (missing cuDNN, a CPU wheel
+    shadowing the GPU one), and CPU is ~33x slower. FACE_ALLOW_CPU=1 turns
+    the error into a warning.
+    """
+    providers = {t: m.session.get_providers()[0] for t, m in app.models.items()}
+    on_cpu = sorted(t for t, p in providers.items() if p != "CUDAExecutionProvider")
+    if not on_cpu:
+        log.info(f"InsightFace {model_name} on GPU: {providers}")
+        return
+    msg = f"InsightFace {model_name}: models on CPU, not CUDA: {on_cpu} ({providers})"
+    if os.environ.get("FACE_ALLOW_CPU", "").strip().lower() in ("1", "true", "yes"):
+        log.warning(msg + " -- continuing because FACE_ALLOW_CPU=1")
+        return
+    raise GPUUnavailableError(msg + ". Set FACE_ALLOW_CPU=1 to run on CPU anyway.")
+
+
 class FaceExtractor:
     def __init__(self, model_name: str = "buffalo_l"):
         self.model_name = model_name
@@ -29,13 +52,14 @@ class FaceExtractor:
         if self._app is not None:
             return
         log.info(f"Loading InsightFace model: {self.model_name}")
+        # pip-installed CUDA/cuDNN (onnxruntime-gpu[cuda,cudnn]) must be
+        # preloaded or the CUDA provider can't find them and quietly drops to CPU.
+        import onnxruntime
+        if hasattr(onnxruntime, "preload_dlls"):
+            onnxruntime.preload_dlls()
         self._app = FaceAnalysis(name=self.model_name)
-        try:
-            self._app.prepare(ctx_id=0, det_size=(640, 640))
-            log.info("Model loaded on GPU")
-        except Exception:
-            self._app.prepare(ctx_id=-1, det_size=(640, 640))
-            log.info("Model loaded on CPU")
+        self._app.prepare(ctx_id=0, det_size=(640, 640))
+        check_on_gpu(self._app, self.model_name)
 
     def extract(self, photo_path: str | Path) -> list[dict]:
         """
