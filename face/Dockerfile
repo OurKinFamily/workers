@@ -9,7 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    # Fail the build if the CPU onnxruntime wheel sneaked in: it shares a package
+    # dir with onnxruntime-gpu and would silently put every model on CPU.
+    && ! pip show onnxruntime >/dev/null 2>&1
 
 COPY face/ ./face/
 

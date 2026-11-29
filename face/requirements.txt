@@ -1,6 +1,9 @@
-insightface
+# Pinned: insightface 2.x pulls in the CPU 'onnxruntime' wheel, which shadows the GPU one.
+insightface==0.7.3
 opencv-python-headless
 numpy
 scikit-learn
-onnxruntime-gpu
+# GPU build ONLY, with CUDA 12 + cuDNN 9 bundled as pip wheels (python:slim has
+# neither, so without the extras the CUDA provider silently falls back to CPU).
+onnxruntime-gpu[cuda,cudnn]==1.25.1
 pymysql
