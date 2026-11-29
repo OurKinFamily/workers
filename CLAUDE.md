@@ -35,6 +35,15 @@ Face worker extract/cluster logic is complete. MariaDB schema and DB access laye
 `__main__.py` has CLI skeleton for `extract` and `cluster` commands.
 Dispatch mechanism (how to trigger workers) is still TBD.
 
+**Not yet adopted.** As of 2026-11-28 **nothing outside this repo reads the
+MariaDB `faces` table** — no `pymysql` or `DB_HOST` use in `api/` or `workshop/`.
+The live pipeline is still the file-based one in
+`../workshop/services/face-recognition/`: per-photo `.faces.json` sidecars plus
+the shared `/photos/__faces/clusters/embeddings.npy` + `faces_meta.json` index,
+which the api reads directly. The `ourkin-worker-face` container runs `serve`,
+which only keeps it alive. Assume workers is dormant when reasoning about what
+actually runs.
+
 **Face worker** (`face/`) is the first priority:
 - `extract.py` — detect faces in a photo, save crops to `/photos/__faces/crops/`, return embeddings
 - `cluster.py` — read embeddings from DB, run DBSCAN, write cluster assignments back
@@ -69,7 +78,7 @@ Logic to port from the file-based pipeline:
 | File | What to port |
 |------|-------------|
 | `../workshop/services/face-recognition/face_recognition/extractors/face_sidecar.py` | InsightFace setup, detection loop, crop saving |
-| `../workshop/services/face-recognition/cluster_faces.py` | DBSCAN parameters (eps=0.4, min_samples=3), embedding matrix construction |
+| `../workshop/services/face-recognition/cluster_faces.py` | DBSCAN parameters (**eps=0.3** default), embedding matrix construction. eps=0.4 / min_samples=3 is this worker's own default and `cluster_noise.py`'s — not this file's |
 | `../workshop/services/face-recognition/cluster_noise.py` | Noise re-clustering pass |
 | `../workshop/services/face-recognition/auto_assign.py` | Gallery-based auto-assignment logic |
 | `../workshop/app/services/brain.py` (in ourkin/api) + `../workshop/mm/build_brain.py` | Per-person multi-centroid brain (#57) — already shipped in the api, useful pattern to mirror when workers gain identity-model support |
@@ -84,4 +93,16 @@ docker compose up -d
 docker compose up -d face
 ```
 
-GPU access for the face container will need `deploy.resources.reservations.devices` in docker-compose when wiring up the RTX 5060 Ti.
+The face container **already** reserves the GPU in `docker-compose.yml` — and
+still ran every model on **CPU** until 2026-11-28. `python:3.12-slim` ships
+neither CUDA 12 nor cuDNN 9, so creating the CUDA provider failed
+(`Failed to create CUDAExecutionProvider. Require cuDNN 9.* and CUDA 12.*`) and
+onnxruntime fell back to CPU, which `extract.py` logged at info level. CPU is
+~33× slower (461 ms vs 15 ms per photo).
+
+Fixed by `onnxruntime-gpu[cuda,cudnn]` (CUDA + cuDNN as pip wheels) plus
+`onnxruntime.preload_dlls()` before the provider is created. `check_on_gpu()`
+now raises unless all five models are on CUDA; `FACE_ALLOW_CPU=1` overrides.
+`insightface` is pinned at 0.7.3 — 2.x reinstalls the CPU `onnxruntime` wheel
+over the GPU one, silently — and the Docker build **fails** if that wheel is
+ever present.
